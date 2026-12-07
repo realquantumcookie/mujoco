@@ -1342,6 +1342,15 @@ class SpecsTest(absltest.TestCase):
     texture = mujoco.MjSpec().add_texture(data=b'')
     self.assertEqual(texture.data, b'')
 
+  def test_add_texture_rejects_invalid_byte_data(self):
+    for data in ('not pixels', [1.5], np.zeros((2, 3), np.uint8, order='F'),
+                 object()):
+      with self.subTest(data_type=type(data).__name__):
+        spec = mujoco.MjSpec()
+        with self.assertRaises(TypeError):
+          spec.add_texture(data=data)
+        self.assertEmpty(spec.textures)
+
   def test_texture_defaults(self):
     spec = mujoco.MjSpec()
     main = spec.default

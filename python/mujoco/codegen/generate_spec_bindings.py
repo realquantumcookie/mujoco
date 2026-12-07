@@ -471,7 +471,7 @@ def generate_add() -> None:
 
       if inner_name == 'mjByteVec':
         return (
-            f'set_byte_vec(out->{f.name}, {f.name});',
+            f'if ({f.name}_bytes) {{ *out->{f.name} = std::move(*{f.name}_bytes); }}',
             'byte_vec',
             f.name,
             'bytes, a C-contiguous uint8 buffer, or a sequence of integers',
@@ -609,11 +609,14 @@ def generate_add() -> None:
       cpp_args = ['std::optional<std::string>& name']
       py_args = ['py::arg("name") = py::none()']
 
+    byte_vec_names = []
     for field in structs.STRUCTS[key].fields:
       line, set_type, name, type_name, cpp_arg, py_arg = _field(field)  # pyrefly: ignore[bad-argument-type]
       if line:
         code_field = code_field + '\n        ' + line
         set_types.append(set_type)
+        if set_type == 'byte_vec':
+          byte_vec_names.append(name)
         if set_type == 'orientation':
           names.extend(name)
           types.extend([type_name] * len(name))
@@ -650,41 +653,53 @@ def generate_add() -> None:
         code = f"""
           {'mj' + parent}.def("add_{elemlower}", []({'Mj' + parent}& self,
             raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
-            auto out = mjs_add{elem}(self.ptr, default_);
+        """
+        create_element = f"""
+          auto out = mjs_add{elem}(self.ptr, default_);
         """
       else:
         code = f"""
           {'mj' + parent}.def("add_{elemlower}", []({'Mj' + parent}& self{args}) -> raw::{titlecase}* {{
-            auto out = mjs_add{elem}(self.ptr);
+        """
+        create_element = f"""
+          auto out = mjs_add{elem}(self.ptr);
         """
     elif parent == 'Body':
       if key == 'mjsFrame':
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsFrame* parentframe_{args}) -> raw::{titlecase}* {{
-            auto out = mjs_add{elem}(&self, parentframe_);
+        """
+        create_element = f"""
+          auto out = mjs_add{elem}(&self, parentframe_);
         """
       else:
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
-            auto out = mjs_add{elem}(&self, default_);
+        """
+        create_element = f"""
+          auto out = mjs_add{elem}(&self, default_);
         """
     elif parent == 'Frame':
       if key == 'mjsFrame':
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsFrame* parentframe_{args}) -> raw::{titlecase}* {{
-            raw::MjsBody* body = mjs_getParent(self.element);
-            auto out = mjs_add{elem}(body, &self);
+        """
+        create_element = f"""
+          raw::MjsBody* body = mjs_getParent(self.element);
+          auto out = mjs_add{elem}(body, &self);
         """
       else:
         code = f"""
           {'mjs' + parent}.def("add_{elemlower}", []({'raw::Mjs' + parent}& self,
             raw::MjsDefault* default_{args}) -> raw::{titlecase}* {{
-            raw::MjsBody* body = mjs_getParent(self.element);
-            auto out = mjs_add{elem}(body, default_);
-            mjs_setFrame(out->element, &self);
+        """
+        create_element = f"""
+          raw::MjsBody* body = mjs_getParent(self.element);
+          auto out = mjs_add{elem}(body, default_);
+          mjs_setFrame(out->element, &self);
         """
     else:
       raise NotImplementedError(f'{parent} parent is not implement.')
@@ -788,9 +803,10 @@ def generate_add() -> None:
           """
         elif t == 'byte_vec':
           code += """\n
-          auto set_byte_vec = [](auto&& des, const std::optional<py::object>& arg) {
+          auto parse_byte_vec = [](const std::optional<py::object>& arg)
+              -> std::optional<std::vector<std::byte>> {
             if (!arg.has_value()) {
-              return;
+              return std::nullopt;
             }
             if (PyObject_CheckBuffer(arg->ptr())) {
               // Request strides so non-contiguous inputs can fall through to
@@ -800,20 +816,26 @@ def generate_add() -> None:
                   PyBuffer_IsContiguous(buffer.view(), 'C')) {
                 if (buffer.size) {
                   const auto* first = static_cast<const std::byte*>(buffer.ptr);
-                  des->assign(first, first + buffer.size);
-                } else {
-                  des->clear();
+                  return std::vector<std::byte>(first, first + buffer.size);
                 }
-                return;
+                return std::vector<std::byte>();
               }
             }
-            // Preserve the existing conversion of integer sequences.
-            auto values = py::cast<std::vector<int>>(*arg);
-            des->clear();
-            des->reserve(values.size());
-            for (int val : values) {
-              des->push_back(static_cast<std::byte>(val));
+            // Preserve the existing conversion of integer sequences, including
+            // the TypeError that a typed argument raised when conversion failed.
+            std::vector<int> values;
+            try {
+              values = py::cast<std::vector<int>>(*arg);
+            } catch (const py::cast_error&) {
+              throw py::type_error(
+                  "expected a contiguous uint8 buffer or a sequence of integers");
             }
+            std::vector<std::byte> bytes;
+            bytes.reserve(values.size());
+            for (int val : values) {
+              bytes.push_back(static_cast<std::byte>(val));
+            }
+            return bytes;
           };
           """
         elif t == 'int_vec_vec':
@@ -985,7 +1007,10 @@ def generate_add() -> None:
         else:
           raise NotImplementedError(f'Unsupported set type: {t} in {key}')
 
-    code += code_field
+    # Validate byte vectors before adding the element, as with typed arguments.
+    for name in byte_vec_names:
+      code += f'auto {name}_bytes = parse_byte_vec({name});\n'
+    code += create_element + code_field
     code += f"""\n
         return out;
       }},
