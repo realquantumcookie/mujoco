@@ -1327,6 +1327,16 @@ class SpecsTest(absltest.TestCase):
     texture.data = np.zeros((2, 2, 3), dtype=np.uint8).tobytes()
     spec.compile()
 
+  def test_add_texture_with_byte_data(self):
+    expected = np.array([0, 1, 2, 127, 128, 255, 32, 9, 3, 240, 150, 0],
+                        dtype=np.uint8)
+    for data in (expected.tobytes(), expected.tolist(), expected):
+      with self.subTest(data_type=type(data).__name__):
+        spec = mujoco.MjSpec()
+        texture = spec.add_texture(name='tex', height=2, width=2, data=data)
+        self.assertEqual(texture.data, expected.tobytes())
+        np.testing.assert_array_equal(spec.compile().tex_data, expected)
+
   def test_texture_defaults(self):
     spec = mujoco.MjSpec()
     main = spec.default

@@ -469,7 +469,16 @@ def generate_add() -> None:
           else ''
       )
 
-      if inner_name in ('mjIntVec', 'mjByteVec'):
+      if inner_name == 'mjByteVec':
+        return (
+            f'set_byte_vec(out->{f.name}, {f.name});',
+            'byte_vec',
+            f.name,
+            'bytes | list[int]',
+            f'std::optional<py::object>& {f.name}',
+            f'py::arg("{f.name}") = py::none()',
+        )
+      elif inner_name == 'mjIntVec':
         return (
             f'set_int_vec(out->{f.name}, {f.name});',
             'int_vec',
@@ -773,6 +782,27 @@ def generate_add() -> None:
               des->reserve(vec->size());
               for (auto val : vec.value()) {
                 des->push_back(static_cast<T>(val));
+              }
+            }
+          };
+          """
+        elif t == 'byte_vec':
+          code += """\n
+          auto set_byte_vec = [](auto&& des, const std::optional<py::object>& arg) {
+            if (!arg.has_value()) {
+              return;
+            }
+            if (py::isinstance<py::bytes>(*arg)) {
+              auto bytes = py::cast<std::string_view>(*arg);
+              const auto* first = reinterpret_cast<const std::byte*>(bytes.data());
+              des->assign(first, first + bytes.size());
+            } else {
+              // Preserve the existing conversion of integer sequences.
+              auto values = py::cast<std::vector<int>>(*arg);
+              des->clear();
+              des->reserve(values.size());
+              for (int val : values) {
+                des->push_back(static_cast<std::byte>(val));
               }
             }
           };
