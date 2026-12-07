@@ -474,7 +474,7 @@ def generate_add() -> None:
             f'set_byte_vec(out->{f.name}, {f.name});',
             'byte_vec',
             f.name,
-            'bytes | list[int]',
+            'bytes, a C-contiguous uint8 buffer, or a sequence of integers',
             f'std::optional<py::object>& {f.name}',
             f'py::arg("{f.name}") = py::none()',
         )
@@ -792,18 +792,27 @@ def generate_add() -> None:
             if (!arg.has_value()) {
               return;
             }
-            if (py::isinstance<py::bytes>(*arg)) {
-              auto bytes = py::cast<std::string_view>(*arg);
-              const auto* first = reinterpret_cast<const std::byte*>(bytes.data());
-              des->assign(first, first + bytes.size());
-            } else {
-              // Preserve the existing conversion of integer sequences.
-              auto values = py::cast<std::vector<int>>(*arg);
-              des->clear();
-              des->reserve(values.size());
-              for (int val : values) {
-                des->push_back(static_cast<std::byte>(val));
+            if (PyObject_CheckBuffer(arg->ptr())) {
+              // Request strides so non-contiguous inputs can fall through to
+              // the historical integer conversion instead of copying raw data.
+              auto buffer = py::reinterpret_borrow<py::buffer>(*arg).request();
+              if (buffer.item_type_is_equivalent_to<unsigned char>() &&
+                  PyBuffer_IsContiguous(buffer.view(), 'C')) {
+                if (buffer.size) {
+                  const auto* first = static_cast<const std::byte*>(buffer.ptr);
+                  des->assign(first, first + buffer.size);
+                } else {
+                  des->clear();
+                }
+                return;
               }
+            }
+            // Preserve the existing conversion of integer sequences.
+            auto values = py::cast<std::vector<int>>(*arg);
+            des->clear();
+            des->reserve(values.size());
+            for (int val : values) {
+              des->push_back(static_cast<std::byte>(val));
             }
           };
           """
